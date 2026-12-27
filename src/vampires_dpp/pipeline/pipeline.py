@@ -19,6 +19,8 @@ from vampires_dpp.analysis import (
 )
 from vampires_dpp.calib.calib_files import match_calib_file
 from vampires_dpp.calib.calibration import calibrate_file
+from vampires_dpp.calib.detector import detector_summary
+from vampires_dpp.calib.photon_counting import warn_fast_readout
 from vampires_dpp.coadd import coadd_hdul, collapse_frames
 from vampires_dpp.combine_frames import (
     combine_frames_headers,
@@ -102,6 +104,7 @@ class Pipeline:
         self.calib_table = None
         self.centroids = None
         self.reproject_tforms = None
+        self.gain = config.calibrate.gain
         self.config = config
         self.workdir = workdir if workdir is not None else Path.cwd()
         self.paths = Paths(workdir=self.workdir)
@@ -143,6 +146,14 @@ class Pipeline:
         logger.debug(f"Saved copy of config to {conf_copy_path}")
 
         input_table = self.create_input_table(filenames=filenames, num_proc=num_proc)
+        if self.config.calibrate.photon_count:
+            warn_fast_readout(input_table)
+            if self.config.calibrate.gain is None:
+                logger.warning(
+                    "Photon counting uses the default detector gain. If the electron peaks in your "
+                    "data have a different spacing, the flux of faint sources is biased; use "
+                    '`calibrate.gain = "data"` to measure it.'
+                )
         self.get_centroids()
         if self.config.nrm is not None:
             self.get_uv_thetas()
@@ -163,6 +174,7 @@ class Pipeline:
             if len(self.calib_table) == 0:
                 msg = f"Could not find any FITS files in {self.config.calibrate.calib_directory} double-check config or set `calib_directory` to False"
                 raise ValueError(msg)
+        self.get_gain(input_table)
 
         self.output_paths = []
         with mp.Pool(num_proc) as pool:
@@ -566,6 +578,27 @@ class Pipeline:
 
         return output_path
 
+    def get_gain(self, input_table: pd.DataFrame):
+        """Set the detector gain from the config, or measure it for each camera"""
+        self.gain = self.config.calibrate.gain
+        if self.gain != "data":
+            return
+        if self.calib_table is None:
+            msg = "Measuring the gain needs background files; set `calib_directory`"
+            raise ValueError(msg)
+        gains = {}
+        for camera, group in input_table.groupby("U_CAMERA"):
+            summary = detector_summary(group["path"], self.calib_table)
+            gains[int(camera)] = summary["gain"]
+            if np.isnan(summary["gain"]):
+                msg = f"Could not measure the gain of camera {camera:.0f} because the electron peaks are not resolved; set `calibrate.gain` to a number or leave it out"
+                raise ValueError(msg)
+            logger.info(
+                f"Measured gain of camera {camera:.0f}: {summary['gain']:.4f} +- {summary['gain_err']:.4f} "
+                f"e-/adu (default {summary['default_gain']})"
+            )
+        self.gain = tuple(gains.get(camera, np.nan) for camera in (1, 2))
+
     def get_coordinate(self):
         if self.config.target is None:
             self.coord = None
@@ -595,6 +628,9 @@ class Pipeline:
             back_filename=back_filename,
             flat_filename=flat_filename,
             bpfix=config.fix_bad_pixels,
+            gain=self.gain,
+            photon_count=config.photon_count,
+            linearity_filename=config.linearity_file,
             coord=self.coord,
             force=force,
         )

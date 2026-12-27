@@ -1,4 +1,5 @@
 import warnings
+from collections.abc import Sequence
 
 import numpy as np
 from astropy.io import fits
@@ -161,6 +162,27 @@ def fix_header(header):
     # required for amical
     header["INSTRUME"] = "VAMPIRES", "Instrument name for AMICAL"
 
+    return header
+
+
+def set_gain(header: fits.Header, gain: float | Sequence[float]) -> fits.Header:
+    """Replace the detector gain from the instrument constants with a measured value.
+
+    The effective gain, read noise, and full well were converted from adu with the old gain, so
+    they are scaled along. The saturation level in adu stays the same.
+
+    Parameters
+    ----------
+    header : fits.Header
+        Header after `fix_header`
+    gain : float | Sequence[float]
+        Gain in e-/adu, either one value or one for each camera (cam1, cam2)
+    """
+    value = gain if np.isscalar(gain) else gain[int(header["U_CAMERA"]) - 1]
+    ratio = value / header["GAIN"]
+    header["GAIN"] = value, "[e-/adu] Detector gain (user-provided)"
+    for key in ("EFFGAIN", "RN", "FULLWELL"):
+        header[key] = header[key] * ratio, header.comments[key]
     return header
 
 

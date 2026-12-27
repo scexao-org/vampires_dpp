@@ -5,7 +5,7 @@ import click
 import vampires_dpp as dpp
 
 # from .astro import astro
-from .calib import calib, norm
+from .calib import calib, detector, norm
 from .centroids import centroid
 from .new import new_config, update_target_info
 from .nrm import nrm
@@ -34,6 +34,7 @@ def main():
 main.add_command(sort_raw)
 main.add_command(norm)
 main.add_command(calib)
+main.add_command(detector)
 main.add_command(new_config)
 main.add_command(quick_select)
 main.add_command(centroid)
