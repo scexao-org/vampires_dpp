@@ -154,6 +154,11 @@ class Pipeline:
                     "data have a different spacing, the flux of faint sources is biased; use "
                     '`calibrate.gain = "data"` to measure it.'
                 )
+            if self.config.calibrate.linearity_file is None:
+                logger.warning(
+                    "`calibrate.linearity_file` is not set, so the detector response at low signal "
+                    "is not corrected."
+                )
         self.get_centroids()
         if self.config.nrm is not None:
             self.get_uv_thetas()

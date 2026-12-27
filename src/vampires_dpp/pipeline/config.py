@@ -168,7 +168,9 @@ class CalibrateConfig(BaseModel):
 
        ``gain = "data"``, ``photon_count``, and ``linearity_file`` are best-effort code for qCMOS data with few photons per pixel, and they are off by default. The pipeline does not come with a measured detector response. Check the fluxes in your data (e.g., with injected sources) before you publish them.
 
-    With the low read noise of "slow" mode, each pixel can be rounded to a whole number of photoelectrons, which removes most of the read noise from the mean of many faint frames. The detectors are also not linear at low flux levels (Section 3.1 of `Lucas et al. 2024 <https://doi.org/10.1088/1538-3873/ad89af>`_), which can be corrected with a measured response curve. The :ref:`usage page <photon-counting>` also explains how to do this in Python.
+    With the low read noise of "slow" mode, each pixel can be rounded to a whole number of photoelectrons, which removes most of the read noise from the mean of many faint frames. The detectors are also not linear at low flux levels (Section 3.1 of `Lucas et al. 2024 <https://doi.org/10.1088/1538-3873/ad89af>`_), which can be corrected with a measured response curve.
+
+    You have to set each option yourself. ``photon_count = true`` alone only rounds the data. It does not measure the gain or correct the response. The :ref:`usage page <photon-counting>` shows where each step happens in the pipeline, how to correct fluxes after the post-processing, and how to use the functions in Python.
 
     .. code-block:: toml
 
@@ -176,14 +178,14 @@ class CalibrateConfig(BaseModel):
         calib_directory = "master_cals"
         gain = "data"                     # see below; leave out to use the default
         photon_count = true
-        linearity_file = "linearity.csv"  # leave out for no linearity correction
+        linearity_file = "linearity.csv"  # a curve that you have to provide
 
         [coadd]
         method = "mean"                   # "median" and "biweight" lose the signal of faint sources
 
     - ``gain`` is the number of photoelectrons per adu. It can be measured from the electron peaks in the input files (``"data"``), read from the raw FITS headers (``"header"``), or given as one number or as one number for each camera (``[cam1, cam2]``). If it is wrong, photon counting changes the flux of faint sources relative to bright ones. All data in electrons are scaled with it, so the built-in zero points of ``specphot`` cannot be used with it.
     - ``dpp detector`` prints the gain, the read noise, and the signal per pixel of a data set. Use it to see if photon counting helps and which signals the response curve has to cover.
-    - ``linearity_file`` is a CSV table with the response for your data set. ``signal`` is the measured e-/pix/frame with the same ``gain``, and ``factor`` is the true divided by the measured signal. The numbers in this example are made up:
+    - ``linearity_file`` is a CSV table with the response for your data set. Without it, the response is not corrected, because the pipeline does not derive it from the data. If there is no lamp measurement, you can estimate the curve from on-sky data and save it in the same format. ``signal`` is the measured e-/pix/frame with the same ``gain``, and ``factor`` is the true divided by the measured signal. The numbers in this example are made up:
 
     .. code-block:: text
 
@@ -201,6 +203,7 @@ class CalibrateConfig(BaseModel):
     **To do**
 
     - Measure the response of both cameras in both readout modes with a flat lamp, and add the curves to the pipeline as a default.
+    - Estimate the response from on-sky data if there is no lamp measurement.
     - Update the default gain with the spacing of the electron peaks.
     - Correct the response of each pixel. The curve is an average for the whole detector.
     - Subtract false counts from hot pixels and dark current, and model read noise that is not Gaussian.
@@ -247,7 +250,8 @@ class CalibrateConfig(BaseModel):
     linearity_file: Path | None = Field(
         default=None,
         description=(
-            "Path to a CSV file with the measured detector response; if not provided, no linearity correction is done. "
+            "Path to a CSV file with the detector response. If not provided, no linearity correction is done, "
+            "and the pipeline does not derive the response from the data. "
             "Needs the columns camera (1 or 2), readmode ('slow' or 'fast'), signal (measured e-/pix/frame), and "
             "factor (true / measured signal)."
         ),

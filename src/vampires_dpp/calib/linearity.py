@@ -12,7 +12,7 @@ from astropy.io import fits
 from numpy.typing import ArrayLike, NDArray
 from scipy.ndimage import gaussian_filter
 
-__all__ = ("linearity_factor", "load_linearity_curve", "mean_signal_level")
+__all__ = ("faint_source_factor", "linearity_factor", "load_linearity_curve", "mean_signal_level")
 
 CURVE_COLUMNS = ("camera", "readmode", "signal", "factor")
 SCALES = (16, 8, 4, 2, 1)  # sizes of the areas to average the signal over (Gaussian sigma in pix)
@@ -136,3 +136,30 @@ def linearity_factor(level: NDArray, signal: ArrayLike, factor: ArrayLike) -> ND
     # anything fainter than the curve (or negative) uses the first point
     log_signal = np.log(np.maximum(level, signal[0]))
     return np.interp(log_signal, np.log(signal), factor).astype("f4")
+
+
+def faint_source_factor(level: ArrayLike, signal: ArrayLike, factor: ArrayLike) -> NDArray:
+    """Factor for the flux of a faint source on top of brighter light, e.g., the halo of a star.
+
+    Use this after the PSF subtraction, or for polarized light, if the data were calibrated without
+    the linearity correction. A faint source only adds a small signal to the halo, so its flux
+    follows the slope of the response at the level of the halo, and not the factor of the halo.
+
+    Parameters
+    ----------
+    level : ArrayLike
+        Measured signal of the halo in e-/pix/frame, before the PSF subtraction
+    signal, factor : ArrayLike
+        Response curve, see `load_linearity_curve`
+
+    Returns
+    -------
+    NDArray
+        Factor to multiply the flux of the source with
+    """
+    # slope of the true signal against the measured signal between -10% and +10%; levels below the
+    # curve (or negative) use its first factor
+    level = np.maximum(level, signal[0] / 2)
+    low, high = 0.9 * level, 1.1 * level
+    true_low, true_high = (x * linearity_factor(x, signal, factor) for x in (low, high))
+    return (true_high - true_low) / (high - low)

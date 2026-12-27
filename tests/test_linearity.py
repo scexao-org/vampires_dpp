@@ -5,7 +5,12 @@ from astropy.io import fits
 
 from vampires_dpp.calib.calib_files import make_background_file
 from vampires_dpp.calib.calibration import calibrate_file
-from vampires_dpp.calib.linearity import linearity_factor, load_linearity_curve, mean_signal_level
+from vampires_dpp.calib.linearity import (
+    faint_source_factor,
+    linearity_factor,
+    load_linearity_curve,
+    mean_signal_level,
+)
 
 from .test_photon_counting import SEED, _header
 
@@ -104,6 +109,21 @@ def test_correction_recovers_companions(contrast):
         for true in (star + companion, star)
     ]
     assert np.isclose(flux[0] - flux[1], companion[aperture].sum(), rtol=0.1)
+
+
+@pytest.mark.parametrize("halo", [0.01, 0.3, 3, 30, 300])
+def test_faint_source_factor(halo):
+    grid = np.geomspace(1e-3, 1e4, 300)
+    curve = _measured(grid), grid / _measured(grid)
+    source = 0.01 * halo
+    measured = _measured(halo + source) - _measured(halo)
+    assert np.isclose(measured * faint_source_factor(_measured(halo), *curve), source, rtol=0.01)
+
+
+def test_faint_source_factor_outside_curve():
+    signal, factor = np.array([0.1, 1.0, 100.0]), np.array([2.0, 1.5, 1.0])
+    out = faint_source_factor(np.array([-0.3, 0.01, 500]), signal, factor)
+    assert np.allclose(out, [2, 2, 1])
 
 
 def test_signal_level_uses_smallest_possible_area():

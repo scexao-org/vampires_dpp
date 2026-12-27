@@ -1,28 +1,66 @@
 (photon-counting)=
 # Photon counting and linearity correction
 
-These tools are for qCMOS data with few photoelectrons per pixel and frame. They can be used in the pipeline or from Python, and they are off by default.
+These options are for qCMOS data with few photoelectrons per pixel and frame. They are off by default.
 
 **This is best-effort code.** `vampires_dpp` does not come with a measured detector response yet, and the [configuration reference](configuration.md) lists what is still to do. Check the fluxes in your data (e.g., with injected sources) before you publish them.
 
-## Look at your data
+## Overview
 
-Create the background files from darks as usual, and run `dpp detector` on the raw files.
+All corrections are part of the calibration step. `dpp run` applies them to each raw file, before the frames are aligned and combined. The steps marked with * are the ones described here.
 
+```text
+raw files                                   option in the configuration
+    |
+    v
+calibration of each file
+  * measure the gain (once per camera)      gain = "data"
+    subtract the background                 calib_directory
+  * round to whole photoelectrons           photon_count = true
+  * correct the detector response           linearity_file = "linearity.csv"
+    divide by the flat                      flat_correct = true
+    |
+    v
+frame selection and alignment
+    |
+    v
+coadd of the frames                         [coadd] method = "mean"
+    |
+    v
+ADI cubes, difference images, Stokes images
+    |
+    v
+your post-processing (e.g., PSF subtraction)
+    |
+    v
+fluxes and contrasts
 ```
+
+You have to set each option yourself. `photon_count = true` alone only rounds the data.
+
+| Option | If you leave it out |
+| --- | --- |
+| `gain` | The default gain of the pipeline is used. With `photon_count`, a warning is logged. |
+| `photon_count` | The data are not rounded. |
+| `linearity_file` | The detector response is not corrected. The pipeline does not derive it from your data. |
+| `[coadd] method` | The default is a median, which loses the signal of faint sources. With `photon_count`, the pipeline stops with an error. |
+
+## Run the pipeline
+
+First, create the background files from darks and look at the raw data.
+
+```bash
 dpp calib -o master_cals back darks/**/*.fits
 dpp detector -c master_cals raw/*.fits
 ```
 
-For each camera, readout mode, and exposure time, this prints
+For each camera, readout mode, and exposure time, `dpp detector` prints
 
 - the gain from the spacing of the electron peaks, next to the values in the header and in the pipeline
 - the read noise, and in how many pixels photon counting lowers the noise (this needs a read noise below about 0.29 e-, which in practice means "slow" mode)
 - the signal in e-/pix/frame, which is the range that the response curve should cover
 
-## In the pipeline
-
-Add the options to your configuration file. Each of them is optional and can be used without the others.
+Then add the options to your configuration file and use `dpp run` as usual. If the data were already processed, add `--redo calibrate`.
 
 ```toml
 [calibrate]
@@ -35,11 +73,82 @@ linearity_file = "linearity.csv"
 method = "mean"
 ```
 
-The [configuration reference](configuration.md) describes the options and the columns of the CSV file. If the data were already processed, add `--redo calibrate` to `dpp run`.
+## The response curve
+
+`linearity_file` is a table with the measured signal and the factor (true / measured signal) for each camera and readout mode. **Without this file, the response is not corrected.** Photon counting still works, a warning is logged, and `LINCORR` is false in the headers.
+
+You have to make the curve before you run the pipeline. There are two ways
+
+- Measure it with a flat lamp at different signal levels.
+- If there is no lamp measurement, estimate it from on-sky data. For example, compare exposures of the same star with different exposure times, because the corrected count rates in e-/s should be the same. This is only an estimate, so include its uncertainty in the errors of your fluxes.
+
+Save the curve with
+
+```python
+import pandas as pd
+
+# signal: measured e-/pix/frame with the same gain
+# factor: true signal / measured signal
+curves = {1: (signal_1, factor_1), 2: (signal_2, factor_2)}
+tables = [
+    pd.DataFrame(
+        {
+            "camera": camera,
+            "readmode": "slow",
+            "signal": signal,
+            "factor": factor,
+        }
+    )
+    for camera, (signal, factor) in curves.items()
+]
+pd.concat(tables).to_csv("linearity.csv", index=False)
+```
+
+## Fluxes after post-processing
+
+Photon counting does not need a correction at the end, because it does not change the mean flux if the gain is right.
+
+### If the pipeline used a response curve
+
+The coadded frames, ADI cubes, and Stokes images are already corrected, so do not apply the factor again. The contrast of a source is its flux in the PSF-subtracted image, divided by the throughput of the PSF subtraction (e.g., from injected sources) and by the flux of the star in the same data.
+
+### If you correct the response at the end
+
+If the data were processed without `linearity_file`, the source and the star need different factors. A faint source only adds a small signal to the halo of the star, so its factor is the slope of the response curve at the level of the halo.
+
+```python
+import numpy as np
+from astropy.io import fits
+
+from vampires_dpp.calib.linearity import (
+    faint_source_factor,
+    linearity_factor,
+    load_linearity_curve,
+)
+
+# coadded frame of one camera before the PSF subtraction
+frame, header = fits.getdata(coadded_file, header=True)
+level = np.squeeze(frame) * header["EXPTIME"]  # e-/s to e-/pix/frame
+curve = load_linearity_curve("linearity.csv", header)
+
+# halo at the position (y, x) of the source
+source_factor = faint_source_factor(level[y, x], *curve)
+star = level[star_aperture]
+star_factor = np.sum(star * linearity_factor(star, *curve)) / np.sum(star)
+
+contrast = source_flux / throughput / star_flux
+contrast *= source_factor / star_factor
+```
+
+This works for sources that are fainter than the halo around them. Detection limits need the same factor. So does polarized light, with the total intensity as the halo. The curves of the two cameras are different, so do this for each camera.
+
+### Fluxes in Jy
+
+The built-in zero points were measured with the default gain, so they cannot be used together with `gain`. Multiply the contrast by the flux density of the star instead, or reduce a standard star with the same options.
 
 ## In Python
 
-`header_table` uses multiprocessing, so put the code inside `if __name__ == "__main__":` if you run it as a script instead of in a notebook.
+The steps can also be used without the pipeline. `header_table` uses multiprocessing, so put the code inside `if __name__ == "__main__":` if you run it as a script instead of in a notebook.
 
 ### Measure the gain
 
@@ -61,7 +170,7 @@ gain = summary["gain"]  # e-/adu, NaN if the electron peaks are not resolved
 
 ### Calibrate a raw file
 
-`calibrate_file` is the first step of the pipeline. It subtracts the background, masks saturated pixels, applies the options, and returns the frames in e-/s. Combine the frames with a mean, because a median loses the signal of faint sources.
+`calibrate_file` is the calibration step of the pipeline. It returns the frames in e-/s. Combine them with a mean.
 
 ```python
 import numpy as np
@@ -76,7 +185,7 @@ hdul = calibrate_file(
     back_filename=back_path,
     gain=gain,
     photon_count=True,
-    linearity_filename="linearity.csv",
+    linearity_filename="linearity.csv",  # leave out for no correction
     force=True,  # do not use an existing *_calib.fits file
 )
 cube = hdul[0].data * hdul[0].header["EXPTIME"]  # e-/pix/frame
@@ -124,27 +233,3 @@ for low, high in ((0.1, 1), (1, 10), (10, 100)):
 ```
 
 The ratio should be close to 1 in all rows. Files with few frames have few counts at low signal, so use the sums of several files.
-
-### Write a response curve
-
-`vampires_dpp` does not measure the curve. If you have one, e.g., from a flat lamp at different signal levels, save it with
-
-```python
-import pandas as pd
-
-# signal: measured e-/pix/frame with the same gain
-# factor: true signal / measured signal
-curves = {1: (signal_1, factor_1), 2: (signal_2, factor_2)}
-tables = [
-    pd.DataFrame(
-        {
-            "camera": camera,
-            "readmode": "slow",
-            "signal": signal,
-            "factor": factor,
-        }
-    )
-    for camera, (signal, factor) in curves.items()
-]
-pd.concat(tables).to_csv("linearity.csv", index=False)
-```
