@@ -168,7 +168,7 @@ class CalibrateConfig(BaseModel):
 
        ``gain = "data"``, ``photon_count``, and ``linearity_file`` are best-effort code for qCMOS data with few photons per pixel, and they are off by default. The pipeline does not come with a measured detector response. Check the fluxes in your data (e.g., with injected sources) before you publish them.
 
-    With the low read noise of "slow" mode, each pixel can be rounded to a whole number of photoelectrons, which removes most of the read noise from the mean of many faint frames. The detectors are also not linear at low flux levels (Section 3.1 of `Lucas et al. 2024 <https://doi.org/10.1088/1538-3873/ad89af>`_), which can be corrected with a measured response curve.
+    With the low read noise of "slow" mode, each pixel can be rounded to a whole number of photoelectrons, which removes most of the read noise from the mean of many faint frames. The detectors are also not linear at low flux levels (Section 3.1 of `Lucas et al. 2024 <https://doi.org/10.1088/1538-3873/ad89af>`_), which can be corrected with a measured response curve. The :ref:`usage page <photon-counting>` also explains how to do this in Python.
 
     .. code-block:: toml
 

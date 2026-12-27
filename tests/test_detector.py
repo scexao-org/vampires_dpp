@@ -34,7 +34,7 @@ def _simulate(path, gain, sigma, mode="slow", scale=1):
 
 @pytest.mark.parametrize(
     ("gain", "sigma", "mode"),
-    [(0.08, 0.2, "slow"), (0.127, 0.2, "slow"), (0.127, 0.25, "slow"), (0.09, 0.4, "fast")],
+    [(0.08, 0.2, "slow"), (0.125, 0.2, "slow"), (0.125, 0.25, "slow"), (0.09, 0.4, "fast")],
 )
 def test_measures_gain_from_data(tmp_path, gain, sigma, mode):
     summary = detector_summary(*_simulate(tmp_path, gain, sigma, mode))
@@ -55,13 +55,13 @@ def test_gain_is_nan_if_peaks_are_not_resolved(tmp_path, sigma, scale):
 
 
 def test_gain_from_header(tmp_path):
-    paths, table = _simulate(tmp_path, 0.127, 0.2)
+    paths, table = _simulate(tmp_path, 0.125, 0.2)
     hdul = calibrate_file(paths[0], back_filename=table["path"][0], gain="header", force=True)
     assert hdul[0].header["GAIN"] == 0.11
 
 
 def test_cli(tmp_path):
-    paths, _ = _simulate(tmp_path, 0.127, 0.2)
+    paths, _ = _simulate(tmp_path, 0.125, 0.2)
     args = ["detector", "-c", str(tmp_path / "cals"), *map(str, paths)]
     result = CliRunner().invoke(main, args, catch_exceptions=False)
     assert result.exit_code == 0
