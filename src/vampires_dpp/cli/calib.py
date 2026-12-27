@@ -3,12 +3,15 @@ from multiprocessing import cpu_count
 from pathlib import Path
 
 import click
+import numpy as np
 from tqdm.auto import tqdm
 
 from vampires_dpp.calib.calib_files import process_background_files, process_flat_files
+from vampires_dpp.calib.detector import detector_summary
 from vampires_dpp.calib.normalize import normalize_file
+from vampires_dpp.organization import header_table
 
-__all__ = ("calib", "back", "flat", "norm")
+__all__ = ("calib", "back", "detector", "flat", "norm")
 
 ########## calib ##########
 
@@ -146,3 +149,45 @@ def norm(filenames, deint: bool, no_filter_empty: bool, num_proc: int, quiet: bo
         results = [job.get() for job in iter]
 
     return results
+
+
+########## detector ##########
+
+
+@click.command(
+    name="detector",
+    short_help="Look up the gain, read noise, and signal in raw data",
+    help="Measure the gain, read noise, and signal per pixel of raw qCMOS files. This helps to choose `gain`, `photon_count`, and `linearity_file` in the configuration.",
+)
+@click.argument(
+    "filenames", nargs=-1, type=click.Path(dir_okay=False, readable=True, path_type=Path)
+)
+@click.option(
+    "--calib-dir",
+    "-c",
+    required=True,
+    type=click.Path(exists=True, file_okay=False, path_type=Path),
+    help="Directory with the background files from `dpp calib`.",
+)
+def detector(filenames, calib_dir: Path):
+    calib_table = header_table(calib_dir.glob("**/[!.]*.fits"), quiet=True)
+    table = header_table(filenames, quiet=True)
+    for (camera, mode, exptime), group in table.groupby(["U_CAMERA", "U_DETMOD", "EXPTIME"]):
+        info = detector_summary(group["path"], calib_table)
+        measured = np.isfinite(info["gain"])
+        gain = info["gain"] if measured else info["default_gain"]
+        result = f"{gain:.4f} +- {info['gain_err']:.4f} e-/adu" if measured else "not resolved"
+        percentiles = np.nanpercentile(info["signal"], (50, 95, 99, 100)) * gain
+        signal = ", ".join(
+            f"{value:.2g} ({name})"
+            for value, name in zip(percentiles, ("median", "95%", "99%", "max"), strict=True)
+        )
+        click.echo(
+            f"camera {camera:.0f}, {mode.lower()} mode, {exptime:.4g} s: "
+            f"{info['num_files']} of {len(group)} files, {info['num_frames']} frames per file\n"
+            f"  gain from the electron peaks: {result} "
+            f"(header {info['header_gain']}, default {info['default_gain']})\n"
+            f"  read noise: {info['read_noise'] * gain:.2f} e- (median); "
+            f"photon counting lowers the noise in {info['frac_rounded']:.0%} of the pixels\n"
+            f"  signal [e-/pix/frame]: {signal}"
+        )

@@ -139,6 +139,9 @@ class SpecphotConfig(BaseModel):
         return self
 
 
+Gain = Annotated[IsFinite[float], Gt(0)]
+
+
 class CalibrateConfig(BaseModel):
     """Config for general image calibration.
 
@@ -147,6 +150,8 @@ class CalibrateConfig(BaseModel):
     #. Load data and fix header values
     #. Calculate precise coordinates if ``TargetConfig`` is used in pipeline
     #. Background subtraction
+    #. (Optional) photon counting
+    #. (Optional) detector linearity correction
     #. (Optional) flat-field normalization
     #. (Optional) bad pixel correction
     #. Flip camera 1 data along y-axis
@@ -155,6 +160,53 @@ class CalibrateConfig(BaseModel):
     or is from a different night. The file matching will always require the calibrations to have the same pixel crop (both size and location) and detector
     read mode. For background files, we'll try and find files with the same exposure time and detector gain, but will accept others. Flat files will try and
     match detector gain, filter, and exposure time, in that order. For all files, if there are multiple matches we will select the single file closest in time.
+
+    **Photon counting and linearity correction**
+
+    .. admonition:: Warning: best effort
+       :class: warning
+
+       ``gain = "data"``, ``photon_count``, and ``linearity_file`` are best-effort code for qCMOS data with few photons per pixel, and they are off by default. The pipeline does not come with a measured detector response. Check the fluxes in your data (e.g., with injected sources) before you publish them.
+
+    With the low read noise of "slow" mode, each pixel can be rounded to a whole number of photoelectrons, which removes most of the read noise from the mean of many faint frames. The detectors are also not linear at low flux levels (Section 3.1 of `Lucas et al. 2024 <https://doi.org/10.1088/1538-3873/ad89af>`_), which can be corrected with a measured response curve.
+
+    You have to set each option yourself. ``photon_count = true`` alone only rounds the data. It does not measure the gain or correct the response. The :ref:`usage page <photon-counting>` shows where each step happens in the pipeline, how to correct fluxes after the post-processing, and how to use the functions in Python.
+
+    .. code-block:: toml
+
+        [calibrate]
+        calib_directory = "master_cals"
+        gain = "data"                     # see below; leave out to use the default
+        photon_count = true
+        linearity_file = "linearity.csv"  # a curve that you have to provide
+
+        [coadd]
+        method = "mean"                   # "median" and "biweight" lose the signal of faint sources
+
+    - ``gain`` is the number of photoelectrons per adu. It can be measured from the electron peaks in the input files (``"data"``), read from the raw FITS headers (``"header"``), or given as one number or as one number for each camera (``[cam1, cam2]``). If it is wrong, photon counting changes the flux of faint sources relative to bright ones. All data in electrons are scaled with it, so the built-in zero points of ``specphot`` cannot be used with it.
+    - ``dpp detector`` prints the gain, the read noise, and the signal per pixel of a data set. Use it to see if photon counting helps and which signals the response curve has to cover.
+    - ``linearity_file`` is a CSV table with the response for your data set. Without it, the response is not corrected, because the pipeline does not derive it from the data. If there is no lamp measurement, you can estimate the curve from on-sky data and save it in the same format. ``signal`` is the measured e-/pix/frame with the same ``gain``, and ``factor`` is the true divided by the measured signal. The numbers in this example are made up:
+
+    .. code-block:: text
+
+        camera,readmode,signal,factor
+        1,slow,0.1,1.5
+        1,slow,10,1.1
+        1,slow,1000,1.0
+        2,slow,0.1,1.4
+        2,slow,10,1.1
+        2,slow,1000,1.0
+
+    - The factor of each pixel follows its mean signal in each input file. If the file has too few counts for that, the signal is averaged over an area around the pixel, which is as small as the counts allow.
+    - All of this needs a background made of dark or bias frames. Sky frames only work if the sky adds almost no signal to a frame. If you change these options, use ``--redo calibrate``.
+
+    **To do**
+
+    - Measure the response of both cameras in both readout modes with a flat lamp, and add the curves to the pipeline as a default.
+    - Estimate the response from on-sky data if there is no lamp measurement.
+    - Update the default gain with the spacing of the electron peaks.
+    - Correct the response of each pixel. The curve is an average for the whole detector.
+    - Subtract false counts from hot pixels and dark current, and model read noise that is not Gaussian.
 
     **File Outputs**
 
@@ -179,6 +231,30 @@ class CalibrateConfig(BaseModel):
     fix_bad_pixels: bool = Field(
         default=False,
         description="If true, run an adaptive sigma-clipping algorithm for one iteration on each frame and correct bad pixels.",
+    )
+    gain: Literal["data", "header"] | Gain | tuple[Gain, Gain] | None = Field(
+        default=None,
+        description=(
+            "Detector gain in e-/adu. 'data' measures it from the electron peaks in the input files, 'header' uses the raw FITS headers, "
+            "and a number or a pair of numbers ([cam1, cam2]) sets it by hand. If not provided, uses the instrument constants of the pipeline."
+        ),
+    )
+    photon_count: bool = Field(
+        default=False,
+        description=(
+            "If true, round each qCMOS pixel to a whole number of photoelectrons after background subtraction, "
+            "only in pixels whose read noise is low enough for this to reduce the noise (in practice 'slow' mode). "
+            "Cannot be used with 'median' or 'biweight' coadds."
+        ),
+    )
+    linearity_file: Path | None = Field(
+        default=None,
+        description=(
+            "Path to a CSV file with the detector response. If not provided, no linearity correction is done, "
+            "and the pipeline does not derive the response from the data. "
+            "Needs the columns camera (1 or 2), readmode ('slow' or 'fast'), signal (measured e-/pix/frame), and "
+            "factor (true / measured signal)."
+        ),
     )
     save_intermediate: bool = Field(
         default=False,
@@ -545,6 +621,20 @@ class PipelineConfig(BaseModel):
             and not self.analysis.photometry
         ):
             msg = "Can't use photometry for specphot.flux_metric if analysis.photometry is False"
+            raise ValueError(msg)
+        if (
+            self.calibrate.photon_count
+            and self.coadd.coadd
+            and self.coadd.method in ("median", "biweight")
+        ):
+            msg = f"Can't use '{self.coadd.method}' coadds with photon counting because faint signal is lost; set coadd.method to 'mean'"
+            raise ValueError(msg)
+        if (
+            self.calibrate.gain is not None
+            and self.specphot.source == "zeropoints"
+            and "Jy" in self.specphot.unit
+        ):
+            msg = "Can't use the built-in zero points if calibrate.gain is set, because they were measured with the default gain"
             raise ValueError(msg)
         return self
 

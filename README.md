@@ -39,6 +39,10 @@ Run the test suite with:
 uv run --extra test pytest
 ```
 
+## Photon counting and linearity correction
+
+For qCMOS data with few photons per pixel, `vampires_dpp` can measure the detector gain from the data, round each pixel to whole photoelectrons, and apply a measured response curve. This is best-effort code and off by default. The [usage page](docs/photon_counting.md) explains how to use it in the pipeline and from Python.
+
 ## Citing
 
 If you use `vampires_dpp` in your research, please consider citing it as software with the following DOI: [TODO](https://github.com/scexao-org/vampires_dpp/blob/main/CITAIONS.bib)

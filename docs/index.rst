@@ -34,6 +34,7 @@ Contents
    introduction
    quickstart
    configuration
+   photon_counting
    cli
    examples
    faq
